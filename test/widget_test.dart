@@ -1,0 +1,236 @@
+import 'dart:io';
+
+import 'package:cloud_pdf_pilot/main.dart';
+import 'package:cloud_pdf_pilot/models/automation_rule.dart';
+import 'package:cloud_pdf_pilot/models/drive_account.dart';
+import 'package:cloud_pdf_pilot/models/remote_file.dart';
+import 'package:cloud_pdf_pilot/services/automation_scheduler.dart';
+import 'package:cloud_pdf_pilot/services/cache_manager.dart';
+import 'package:cloud_pdf_pilot/services/pdf_task_executor.dart';
+import 'package:cloud_pdf_pilot/services/storage_service.dart';
+import 'package:cloud_pdf_pilot/services/webdav_service.dart';
+import 'package:cloud_pdf_pilot/state/app_state.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:local_pdf_engine/local_pdf_engine.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeWebDavService extends WebDavService {
+  final Map<String, List<int>> uploaded = {};
+
+  @override
+  Future<void> downloadToFile({
+    required DriveAccount account,
+    required String password,
+    required String remotePath,
+    required String localPath,
+    TransferProgressCallback? onProgress,
+  }) async {
+    await File(localPath).writeAsBytes(List.filled(2048, 65));
+  }
+
+  @override
+  Future<void> uploadFromFile({
+    required DriveAccount account,
+    required String password,
+    required String localPath,
+    required String remotePath,
+    TransferProgressCallback? onProgress,
+  }) async {
+    uploaded[remotePath] = await File(localPath).readAsBytes();
+  }
+
+  @override
+  Future<void> ensureDirectory(
+    DriveAccount account,
+    String password,
+    String remoteDirPath,
+  ) async {}
+}
+
+class _FakePdfEngine implements PdfEngineApi {
+  @override
+  Future<PdfCompressResult> compressPdf({
+    required String inputPath,
+    required String outputPath,
+    required PdfCompressionPreset preset,
+  }) async {
+    final originalBytes = await File(inputPath).length();
+    await File(outputPath).writeAsBytes(List.filled(512, 66));
+    return PdfCompressResult(
+      outputPath: outputPath,
+      originalBytes: originalBytes,
+      compressedBytes: 512,
+      pageCount: 3,
+      keptOriginal: false,
+    );
+  }
+
+  @override
+  Future<PdfInfoResult> getPdfInfo(String inputPath) async {
+    return const PdfInfoResult(pageCount: 3, sizeBytes: 2048);
+  }
+
+  @override
+  Future<PdfMergeResult> mergePdfs({
+    required List<String> inputPaths,
+    required String outputPath,
+  }) async {
+    await File(outputPath).writeAsBytes(List.filled(1024, 67));
+    return PdfMergeResult(
+      outputPath: outputPath,
+      totalPages: 6,
+      sizeBytes: 1024,
+    );
+  }
+
+  @override
+  Future<PdfSplitResult> splitPdf({
+    required String inputPath,
+    required String outputDir,
+    required String baseName,
+    required PdfSplitMode mode,
+    String? ranges,
+    int? chunkSize,
+  }) async {
+    await Directory(outputDir).create(recursive: true);
+    final p1 = '$outputDir/${baseName}_p1.pdf';
+    await File(p1).writeAsBytes(List.filled(256, 68));
+    return PdfSplitResult(outputPaths: [p1], totalPages: 3);
+  }
+}
+
+void main() {
+  test('WebDavService parses OpenList/AList PROPFIND XML with Chinese paths', () {
+    const xml = '''<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:resourcetype><D:collection/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98/%E5%90%88%E5%90%8C/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>合同</D:displayname>
+        <D:resourcetype><D:collection/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/%E7%99%BE%E5%BA%A6%E7%BD%91%E7%9B%98/%E6%8A%A5%E5%91%8A2026.pdf</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>报告2026.pdf</D:displayname>
+        <D:getcontentlength>1048576</D:getcontentlength>
+        <D:getcontenttype>application/pdf</D:getcontenttype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>''';
+
+    final items = WebDavService.parsePropfindXml(
+      xmlBody: xml,
+      baseUrl: 'http://192.168.1.5:5244/dav',
+      requestedDirPath: '/百度网盘',
+    );
+
+    expect(items.length, 2);
+    expect(items[0].isDirectory, isTrue);
+    expect(items[0].name, '合同');
+    expect(items[0].path, '/百度网盘/合同');
+    expect(items[1].isPdf, isTrue);
+    expect(items[1].name, '报告2026.pdf');
+    expect(items[1].sizeBytes, 1048576);
+  });
+
+  test('PdfTaskExecutor cleans temp cache completely after compress & upload', () async {
+    SharedPreferences.setMockInitialValues({});
+    final tempRoot = await Directory.systemTemp.createTemp('cloud_pdf_test_');
+    addTearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    final fakeWebDav = _FakeWebDavService();
+    final cacheManager = CacheManager(overrideRootDir: tempRoot);
+    final storage = StorageService();
+    final executor = PdfTaskExecutor(
+      webDav: fakeWebDav,
+      pdfEngine: _FakePdfEngine(),
+      cacheManager: cacheManager,
+      storage: storage,
+    );
+
+    const account = DriveAccount(
+      id: 'acc1',
+      name: '测试网盘',
+      baseUrl: 'http://localhost:5244/dav',
+      username: 'admin',
+    );
+
+    final result = await executor.compressFiles(
+      account: account,
+      password: 'secret',
+      files: const [
+        RemoteFile(
+          name: 'scan.pdf',
+          path: '/docs/scan.pdf',
+          isDirectory: false,
+          sizeBytes: 2048,
+        ),
+      ],
+      preset: PdfCompressionPreset.balanced,
+      overwriteOriginal: false,
+      targetDir: '/docs/out',
+      suffix: '_min',
+    );
+
+    expect(result.inputBytes, 2048);
+    expect(result.outputBytes, 512);
+    expect(fakeWebDav.uploaded.containsKey('/docs/out/scan_min.pdf'), isTrue);
+    expect(await cacheManager.getTotalCacheBytes(), 0);
+  });
+
+  testWidgets('CloudPdfPilotApp renders navigation shell', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final tempRoot = Directory.systemTemp.createTempSync('cloud_pdf_ui_');
+    addTearDown(() {
+      if (tempRoot.existsSync()) {
+        tempRoot.deleteSync(recursive: true);
+      }
+    });
+
+    final state = AppState(
+      cacheManager: CacheManager(overrideRootDir: tempRoot),
+      pdfEngine: _FakePdfEngine(),
+      scheduler: _NoopScheduler(),
+    );
+    await tester.runAsync(() => state.init());
+
+    await tester.pumpWidget(CloudPdfPilotApp(appState: state));
+    expect(find.text('云端网盘'), findsOneWidget);
+    expect(find.text('接入网盘'), findsOneWidget);
+  });
+}
+
+class _NoopScheduler extends AutomationScheduler {
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> scheduleRule(AutomationRule rule) async {}
+
+  @override
+  Future<void> cancelRule(String ruleId) async {}
+
+  @override
+  Future<void> syncAllRules(List<AutomationRule> rules) async {}
+}
