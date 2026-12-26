@@ -238,7 +238,9 @@ void main() {
     expect(await cacheManager.getTotalCacheBytes(), 0);
   });
 
-  testWidgets('CloudPdfPilotApp renders Google Drive quick entry', (tester) async {
+  testWidgets('CloudPdfPilotApp renders Quick PDF workspace by default', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     final tempRoot = Directory.systemTemp.createTempSync('cloud_pdf_ui_');
     addTearDown(() {
@@ -255,8 +257,8 @@ void main() {
     await tester.runAsync(() => state.init());
 
     await tester.pumpWidget(CloudPdfPilotApp(appState: state));
-    expect(find.text('云端网盘'), findsOneWidget);
-    expect(find.text('直连 Google Drive'), findsOneWidget);
+    expect(find.text('快捷 PDF 处理'), findsOneWidget);
+    expect(find.text('从 Google Drive / 系统文件选择 PDF'), findsOneWidget);
   });
 }
 
