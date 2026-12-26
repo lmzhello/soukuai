@@ -3,6 +3,7 @@ class RemoteFile {
     required this.name,
     required this.path,
     required this.isDirectory,
+    this.remoteId,
     this.sizeBytes = 0,
     this.modifiedAt,
     this.etag,
@@ -12,6 +13,7 @@ class RemoteFile {
   final String name;
   final String path;
   final bool isDirectory;
+  final String? remoteId;
   final int sizeBytes;
   final DateTime? modifiedAt;
   final String? etag;
@@ -25,5 +27,5 @@ class RemoteFile {
   }
 
   String get fingerprint =>
-      '$path|$sizeBytes|${etag ?? modifiedAt?.toIso8601String() ?? ''}';
+      '${remoteId ?? path}|$sizeBytes|${etag ?? modifiedAt?.toIso8601String() ?? ''}';
 }

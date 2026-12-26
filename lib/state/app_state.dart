@@ -8,24 +8,28 @@ import '../models/remote_file.dart';
 import '../models/task_record.dart';
 import '../services/automation_scheduler.dart';
 import '../services/cache_manager.dart';
+import '../services/cloud_drive_client.dart';
+import '../services/drive_client_router.dart';
+import '../services/google_oauth_service.dart';
 import '../services/pdf_task_executor.dart';
 import '../services/storage_service.dart';
-import '../services/webdav_service.dart';
 
 class AppState extends ChangeNotifier {
   AppState({
     StorageService? storage,
-    WebDavService? webDav,
+    CloudDriveClient? driveClient,
     CacheManager? cacheManager,
     PdfEngineApi? pdfEngine,
     AutomationScheduler? scheduler,
+    GoogleOAuthService? googleOAuth,
   }) : storage = storage ?? StorageService(),
-       webDav = webDav ?? WebDavService(),
+       driveClient = driveClient ?? DriveClientRouter(),
        cacheManager = cacheManager ?? CacheManager(),
        pdfEngine = pdfEngine ?? LocalPdfEngine(),
-       scheduler = scheduler ?? AutomationScheduler() {
+       scheduler = scheduler ?? AutomationScheduler(),
+       googleOAuth = googleOAuth ?? GoogleOAuthService() {
     executor = PdfTaskExecutor(
-      webDav: this.webDav,
+      driveClient: this.driveClient,
       pdfEngine: this.pdfEngine,
       cacheManager: this.cacheManager,
       storage: this.storage,
@@ -33,10 +37,11 @@ class AppState extends ChangeNotifier {
   }
 
   final StorageService storage;
-  final WebDavService webDav;
+  final CloudDriveClient driveClient;
   final CacheManager cacheManager;
   final PdfEngineApi pdfEngine;
   final AutomationScheduler scheduler;
+  final GoogleOAuthService googleOAuth;
   late final PdfTaskExecutor executor;
   final Uuid _uuid = const Uuid();
 
@@ -88,7 +93,7 @@ class AppState extends ChangeNotifier {
     required String name,
     required String baseUrl,
     required String username,
-    required String password,
+    required DriveSecret secret,
     required String rootPath,
     required DriveProviderPreset provider,
   }) async {
@@ -110,9 +115,7 @@ class AppState extends ChangeNotifier {
       accounts[idx] = account;
     }
     await storage.saveAccounts(accounts);
-    if (password.isNotEmpty || existingId == null) {
-      await storage.savePassword(id, password);
-    }
+    await storage.saveDriveSecret(id, secret);
     notifyListeners();
   }
 
@@ -130,23 +133,44 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String> getAccountPassword(String accountId) {
-    return storage.loadPassword(accountId);
+  Future<DriveSecret> getAccountSecret(String accountId) {
+    return storage.loadDriveSecret(accountId);
+  }
+
+  Future<GoogleAuthResult> authorizeGoogleDrive({
+    required String clientId,
+    String clientSecret = '',
+  }) {
+    return googleOAuth.authorizeViaBrowser(
+      clientId: clientId,
+      clientSecret: clientSecret,
+    );
   }
 
   Future<void> testAccountConnection(
     DriveAccount account,
-    String password,
+    DriveSecret secret,
   ) async {
-    await webDav.testConnection(account, password);
+    await driveClient.testConnection(
+      account,
+      secret,
+      onSecretUpdated: account.id == 'draft'
+          ? null
+          : (updated) => storage.saveDriveSecret(account.id, updated),
+    );
   }
 
   Future<List<RemoteFile>> listRemoteDir(
     DriveAccount account,
     String remotePath,
   ) async {
-    final password = await storage.loadPassword(account.id);
-    return webDav.listDirectory(account, password, remotePath);
+    final secret = await storage.loadDriveSecret(account.id);
+    return driveClient.listDirectory(
+      account,
+      secret,
+      remotePath,
+      onSecretUpdated: (updated) => storage.saveDriveSecret(account.id, updated),
+    );
   }
 
   void _handleTaskUpdate(TaskRecord record) {
@@ -168,11 +192,11 @@ class AppState extends ChangeNotifier {
     String? targetDir,
     String suffix = '_compressed',
   }) async {
-    final password = await storage.loadPassword(account.id);
+    final secret = await storage.loadDriveSecret(account.id);
     try {
       return await executor.compressFiles(
         account: account,
-        password: password,
+        secret: secret,
         files: files,
         preset: preset,
         overwriteOriginal: overwriteOriginal,
@@ -193,11 +217,11 @@ class AppState extends ChangeNotifier {
     int? chunkSize,
     String? targetDir,
   }) async {
-    final password = await storage.loadPassword(account.id);
+    final secret = await storage.loadDriveSecret(account.id);
     try {
       return await executor.splitFile(
         account: account,
-        password: password,
+        secret: secret,
         file: file,
         mode: mode,
         ranges: ranges,
@@ -216,11 +240,11 @@ class AppState extends ChangeNotifier {
     required String outputFileName,
     String? targetDir,
   }) async {
-    final password = await storage.loadPassword(account.id);
+    final secret = await storage.loadDriveSecret(account.id);
     try {
       return await executor.mergeFiles(
         account: account,
-        password: password,
+        secret: secret,
         files: files,
         outputFileName: outputFileName,
         targetDir: targetDir,

@@ -7,6 +7,7 @@ import 'package:xml/xml.dart';
 import '../models/drive_account.dart';
 import '../models/remote_file.dart';
 import '../utils/formatters.dart';
+import 'cloud_drive_client.dart';
 
 typedef TransferProgressCallback = void Function(int sentOrReceived, int total);
 
@@ -20,7 +21,7 @@ class WebDavException implements Exception {
   String toString() => statusCode != null ? '[$statusCode] $message' : message;
 }
 
-class WebDavService {
+class WebDavService implements CloudDriveClient {
   WebDavService({Dio? dio})
     : _dio =
           dio ??
@@ -70,15 +71,23 @@ class WebDavService {
     return trailingSlash ? '$base/$encoded/' : '$base/$encoded';
   }
 
-  Future<void> testConnection(DriveAccount account, String password) async {
-    await listDirectory(account, password, account.rootPath);
+  @override
+  Future<void> testConnection(
+    DriveAccount account,
+    DriveSecret secret, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async {
+    await listDirectory(account, secret, account.rootPath);
   }
 
+  @override
   Future<List<RemoteFile>> listDirectory(
     DriveAccount account,
-    String password,
-    String remotePath,
-  ) async {
+    DriveSecret secret,
+    String remotePath, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async {
+    final password = secret.password;
     final normDir = normalizeRemotePath(remotePath);
     final url = buildUrl(account, normDir, trailingSlash: true);
     const propfindBody = '''<?xml version="1.0" encoding="utf-8" ?>
@@ -131,39 +140,44 @@ class WebDavService {
     );
   }
 
+  @override
   Future<void> downloadToFile({
     required DriveAccount account,
-    required String password,
-    required String remotePath,
+    required DriveSecret secret,
+    required RemoteFile file,
     required String localPath,
-    TransferProgressCallback? onProgress,
+    DriveTransferProgress? onProgress,
+    SecretUpdatedCallback? onSecretUpdated,
   }) async {
-    final url = buildUrl(account, remotePath);
+    final url = buildUrl(account, file.path);
     try {
       final response = await _dio.download(
         url,
         localPath,
         onReceiveProgress: onProgress,
         options: Options(
-          headers: _authHeaders(account, password),
+          headers: _authHeaders(account, secret.password),
           followRedirects: true,
         ),
       );
       final status = response.statusCode ?? 0;
       if (status < 200 || status >= 300) {
-        throw WebDavException('拉取云端文件失败: $remotePath', statusCode: status);
+        throw WebDavException('拉取云端文件失败: ${file.path}', statusCode: status);
       }
     } on DioException catch (e) {
       throw WebDavException('拉取云端文件出错: ${e.message ?? e.type.name}');
     }
   }
 
+  @override
   Future<void> uploadFromFile({
     required DriveAccount account,
-    required String password,
+    required DriveSecret secret,
     required String localPath,
     required String remotePath,
-    TransferProgressCallback? onProgress,
+    String? overwriteRemoteId,
+    DriveTransferProgress? onProgress,
+    SecretUpdatedCallback? onSecretUpdated,
   }) async {
     final file = File(localPath);
     if (!await file.exists()) {
@@ -179,7 +193,7 @@ class WebDavService {
         onSendProgress: onProgress,
         options: Options(
           headers: {
-            ..._authHeaders(account, password),
+            ..._authHeaders(account, secret.password),
             Headers.contentLengthHeader: length,
             Headers.contentTypeHeader: 'application/pdf',
           },
@@ -194,11 +208,13 @@ class WebDavService {
     }
   }
 
+  @override
   Future<void> ensureDirectory(
     DriveAccount account,
-    String password,
-    String remoteDirPath,
-  ) async {
+    DriveSecret secret,
+    String remoteDirPath, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async {
     final norm = normalizeRemotePath(remoteDirPath);
     if (norm == '/') return;
 
@@ -212,11 +228,10 @@ class WebDavService {
           url,
           options: Options(
             method: 'MKCOL',
-            headers: _authHeaders(account, password),
+            headers: _authHeaders(account, secret.password),
           ),
         );
         final status = resp.statusCode ?? 0;
-        // 201 Created, 405 Method Not Allowed / 301 / 409 usually mean already exists.
         if (status == 401 || status == 403) {
           throw WebDavException('没有创建目录的权限: $current', statusCode: status);
         }

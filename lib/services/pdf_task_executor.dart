@@ -10,20 +10,20 @@ import '../models/remote_file.dart';
 import '../models/task_record.dart';
 import '../utils/formatters.dart';
 import 'cache_manager.dart';
+import 'cloud_drive_client.dart';
 import 'storage_service.dart';
-import 'webdav_service.dart';
 
 typedef TaskUpdateCallback = void Function(TaskRecord record);
 
 class PdfTaskExecutor {
   PdfTaskExecutor({
-    required this._webDav,
+    required this._driveClient,
     required this._pdfEngine,
     required this._cacheManager,
     required this._storage,
   });
 
-  final WebDavService _webDav;
+  final CloudDriveClient _driveClient;
   final PdfEngineApi _pdfEngine;
   final CacheManager _cacheManager;
   final StorageService _storage;
@@ -31,7 +31,7 @@ class PdfTaskExecutor {
 
   Future<TaskRecord> compressFiles({
     required DriveAccount account,
-    required String password,
+    required DriveSecret secret,
     required List<RemoteFile> files,
     required PdfCompressionPreset preset,
     required bool overwriteOriginal,
@@ -44,6 +44,12 @@ class PdfTaskExecutor {
     final title = files.length == 1
         ? '压缩 ${files.first.name}'
         : '批量压缩 ${files.length} 个 PDF';
+
+    var activeSecret = secret;
+    Future<void> handleSecretUpdate(DriveSecret updated) async {
+      activeSecret = updated;
+      await _storage.saveDriveSecret(account.id, updated);
+    }
 
     var record = TaskRecord(
       id: jobId,
@@ -63,7 +69,12 @@ class PdfTaskExecutor {
     try {
       jobDir = await _cacheManager.createJobDir(jobId);
       if (!overwriteOriginal && targetDir != null && targetDir.isNotEmpty) {
-        await _webDav.ensureDirectory(account, password, targetDir);
+        await _driveClient.ensureDirectory(
+          account,
+          activeSecret,
+          targetDir,
+          onSecretUpdated: handleSecretUpdate,
+        );
       }
 
       int totalInputBytes = 0;
@@ -84,11 +95,12 @@ class PdfTaskExecutor {
         );
         onUpdate?.call(record);
 
-        await _webDav.downloadToFile(
+        await _driveClient.downloadToFile(
           account: account,
-          password: password,
-          remotePath: file.path,
+          secret: activeSecret,
+          file: file,
           localPath: localInput,
+          onSecretUpdated: handleSecretUpdate,
         );
 
         record = record.copyWith(
@@ -119,15 +131,16 @@ class PdfTaskExecutor {
         );
         onUpdate?.call(record);
 
-        await _webDav.uploadFromFile(
+        await _driveClient.uploadFromFile(
           account: account,
-          password: password,
+          secret: activeSecret,
           localPath: localOutput,
           remotePath: remoteOutput,
+          overwriteRemoteId: overwriteOriginal ? file.remoteId : null,
+          onSecretUpdated: handleSecretUpdate,
         );
         uploadedPaths.add(remoteOutput);
 
-        // Clean per-file temp files immediately during batch processing to keep disk usage minimal.
         await _tryDeleteFile(localInput);
         await _tryDeleteFile(localOutput);
       }
@@ -162,7 +175,7 @@ class PdfTaskExecutor {
 
   Future<TaskRecord> splitFile({
     required DriveAccount account,
-    required String password,
+    required DriveSecret secret,
     required RemoteFile file,
     required PdfSplitMode mode,
     String? ranges,
@@ -172,6 +185,12 @@ class PdfTaskExecutor {
     TaskUpdateCallback? onUpdate,
   }) async {
     final jobId = _uuid.v4();
+    var activeSecret = secret;
+    Future<void> handleSecretUpdate(DriveSecret updated) async {
+      activeSecret = updated;
+      await _storage.saveDriveSecret(account.id, updated);
+    }
+
     var record = TaskRecord(
       id: jobId,
       title: '拆分 ${file.name}',
@@ -192,11 +211,12 @@ class PdfTaskExecutor {
       final localInput = p.join(jobDir.path, 'source.pdf');
       final localOutDir = p.join(jobDir.path, 'parts');
 
-      await _webDav.downloadToFile(
+      await _driveClient.downloadToFile(
         account: account,
-        password: password,
-        remotePath: file.path,
+        secret: activeSecret,
+        file: file,
         localPath: localInput,
+        onSecretUpdated: handleSecretUpdate,
       );
       final inputBytes = await File(localInput).length();
 
@@ -219,7 +239,12 @@ class PdfTaskExecutor {
       final destDir = targetDir != null && targetDir.isNotEmpty
           ? targetDir
           : parentRemoteDir(file.path);
-      await _webDav.ensureDirectory(account, password, destDir);
+      await _driveClient.ensureDirectory(
+        account,
+        activeSecret,
+        destDir,
+        onSecretUpdated: handleSecretUpdate,
+      );
 
       final uploadedPaths = <String>[];
       int totalOutBytes = 0;
@@ -237,11 +262,12 @@ class PdfTaskExecutor {
         );
         onUpdate?.call(record);
 
-        await _webDav.uploadFromFile(
+        await _driveClient.uploadFromFile(
           account: account,
-          password: password,
+          secret: activeSecret,
           localPath: localPart,
           remotePath: remotePart,
+          onSecretUpdated: handleSecretUpdate,
         );
         uploadedPaths.add(remotePart);
       }
@@ -275,7 +301,7 @@ class PdfTaskExecutor {
 
   Future<TaskRecord> mergeFiles({
     required DriveAccount account,
-    required String password,
+    required DriveSecret secret,
     required List<RemoteFile> files,
     required String outputFileName,
     String? targetDir,
@@ -283,6 +309,12 @@ class PdfTaskExecutor {
     TaskUpdateCallback? onUpdate,
   }) async {
     final jobId = _uuid.v4();
+    var activeSecret = secret;
+    Future<void> handleSecretUpdate(DriveSecret updated) async {
+      activeSecret = updated;
+      await _storage.saveDriveSecret(account.id, updated);
+    }
+
     final safeOutName = outputFileName.toLowerCase().endsWith('.pdf')
         ? outputFileName
         : '$outputFileName.pdf';
@@ -316,11 +348,12 @@ class PdfTaskExecutor {
         );
         onUpdate?.call(record);
 
-        await _webDav.downloadToFile(
+        await _driveClient.downloadToFile(
           account: account,
-          password: password,
-          remotePath: file.path,
+          secret: activeSecret,
+          file: file,
           localPath: localPath,
+          onSecretUpdated: handleSecretUpdate,
         );
         totalInputBytes += await File(localPath).length();
         localInputs.add(localPath);
@@ -342,7 +375,12 @@ class PdfTaskExecutor {
       final destDir = targetDir != null && targetDir.isNotEmpty
           ? targetDir
           : parentRemoteDir(files.first.path);
-      await _webDav.ensureDirectory(account, password, destDir);
+      await _driveClient.ensureDirectory(
+        account,
+        activeSecret,
+        destDir,
+        onSecretUpdated: handleSecretUpdate,
+      );
       final remoteOutput = joinRemotePath(destDir, safeOutName);
 
       record = record.copyWith(
@@ -351,11 +389,12 @@ class PdfTaskExecutor {
       );
       onUpdate?.call(record);
 
-      await _webDav.uploadFromFile(
+      await _driveClient.uploadFromFile(
         account: account,
-        password: password,
+        secret: activeSecret,
         localPath: localMerged,
         remotePath: remoteOutput,
+        onSecretUpdated: handleSecretUpdate,
       );
 
       record = record.copyWith(
@@ -397,11 +436,15 @@ class PdfTaskExecutor {
     if (account == null) {
       return '跳过：未找到关联网盘账号';
     }
-    final password = await _storage.loadPassword(account.id);
-    final entries = await _webDav.listDirectory(
+    var secret = await _storage.loadDriveSecret(account.id);
+    final entries = await _driveClient.listDirectory(
       account,
-      password,
+      secret,
       rule.sourceDir,
+      onSecretUpdated: (updated) async {
+        secret = updated;
+        await _storage.saveDriveSecret(account.id, updated);
+      },
     );
 
     final processed = await _storage.loadProcessedFingerprints(rule.id);
@@ -433,7 +476,7 @@ class PdfTaskExecutor {
       case AutomationActionType.compress:
         final rec = await compressFiles(
           account: account,
-          password: password,
+          secret: secret,
           files: candidates,
           preset: rule.compressPreset,
           overwriteOriginal: rule.overwriteOriginal,
@@ -451,7 +494,7 @@ class PdfTaskExecutor {
         for (final file in candidates) {
           final rec = await splitFile(
             account: account,
-            password: password,
+            secret: secret,
             file: file,
             mode: rule.splitMode,
             ranges: rule.splitRanges,
@@ -475,7 +518,7 @@ class PdfTaskExecutor {
             .substring(0, 16);
         final rec = await mergeFiles(
           account: account,
-          password: password,
+          secret: secret,
           files: candidates,
           outputFileName: 'merged_$stamp.pdf',
           targetDir: rule.outputDir,

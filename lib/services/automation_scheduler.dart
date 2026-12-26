@@ -6,9 +6,9 @@ import 'package:workmanager/workmanager.dart';
 
 import '../models/automation_rule.dart';
 import 'cache_manager.dart';
+import 'drive_client_router.dart';
 import 'pdf_task_executor.dart';
 import 'storage_service.dart';
-import 'webdav_service.dart';
 
 const String kAutomationTaskName = 'cloud_pdf_automation_rule_run';
 
@@ -19,7 +19,7 @@ void callbackDispatcher() {
     try {
       final storage = StorageService();
       final executor = PdfTaskExecutor(
-        webDav: WebDavService(),
+        driveClient: DriveClientRouter(),
         pdfEngine: LocalPdfEngine(),
         cacheManager: CacheManager(),
         storage: storage,

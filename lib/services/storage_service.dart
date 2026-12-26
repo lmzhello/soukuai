@@ -86,6 +86,15 @@ class StorageService {
     await prefs.remove('$_kFallbackPwdPrefix$accountId');
   }
 
+  Future<void> saveDriveSecret(String accountId, DriveSecret secret) async {
+    await savePassword(accountId, secret.encode());
+  }
+
+  Future<DriveSecret> loadDriveSecret(String accountId) async {
+    final raw = await loadPassword(accountId);
+    return DriveSecret.decode(raw);
+  }
+
   Future<List<AutomationRule>> loadRules() async {
     final prefs = await _getPrefs();
     final raw = prefs.getString(_kRulesKey);

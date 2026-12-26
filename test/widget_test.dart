@@ -6,6 +6,7 @@ import 'package:cloud_pdf_pilot/models/drive_account.dart';
 import 'package:cloud_pdf_pilot/models/remote_file.dart';
 import 'package:cloud_pdf_pilot/services/automation_scheduler.dart';
 import 'package:cloud_pdf_pilot/services/cache_manager.dart';
+import 'package:cloud_pdf_pilot/services/cloud_drive_client.dart';
 import 'package:cloud_pdf_pilot/services/pdf_task_executor.dart';
 import 'package:cloud_pdf_pilot/services/storage_service.dart';
 import 'package:cloud_pdf_pilot/services/webdav_service.dart';
@@ -14,16 +15,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:local_pdf_engine/local_pdf_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _FakeWebDavService extends WebDavService {
+class _FakeDriveClient implements CloudDriveClient {
   final Map<String, List<int>> uploaded = {};
+
+  @override
+  Future<void> testConnection(
+    DriveAccount account,
+    DriveSecret secret, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async {}
+
+  @override
+  Future<List<RemoteFile>> listDirectory(
+    DriveAccount account,
+    DriveSecret secret,
+    String remotePath, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async => [];
 
   @override
   Future<void> downloadToFile({
     required DriveAccount account,
-    required String password,
-    required String remotePath,
+    required DriveSecret secret,
+    required RemoteFile file,
     required String localPath,
-    TransferProgressCallback? onProgress,
+    DriveTransferProgress? onProgress,
+    SecretUpdatedCallback? onSecretUpdated,
   }) async {
     await File(localPath).writeAsBytes(List.filled(2048, 65));
   }
@@ -31,10 +48,12 @@ class _FakeWebDavService extends WebDavService {
   @override
   Future<void> uploadFromFile({
     required DriveAccount account,
-    required String password,
+    required DriveSecret secret,
     required String localPath,
     required String remotePath,
-    TransferProgressCallback? onProgress,
+    String? overwriteRemoteId,
+    DriveTransferProgress? onProgress,
+    SecretUpdatedCallback? onSecretUpdated,
   }) async {
     uploaded[remotePath] = await File(localPath).readAsBytes();
   }
@@ -42,9 +61,10 @@ class _FakeWebDavService extends WebDavService {
   @override
   Future<void> ensureDirectory(
     DriveAccount account,
-    String password,
-    String remoteDirPath,
-  ) async {}
+    DriveSecret secret,
+    String remoteDirPath, {
+    SecretUpdatedCallback? onSecretUpdated,
+  }) async {}
 }
 
 class _FakePdfEngine implements PdfEngineApi {
@@ -100,6 +120,23 @@ class _FakePdfEngine implements PdfEngineApi {
 }
 
 void main() {
+  test('DriveSecret encodes/decodes OAuth tokens and legacy plain passwords', () {
+    final secret = DriveSecret(
+      oauthClientId: 'cid-123',
+      oauthClientSecret: 'sec-456',
+      accessToken: 'ya29.abc',
+      refreshToken: '1//xyz',
+      tokenExpiry: DateTime.now().add(const Duration(hours: 1)),
+    );
+    final decoded = DriveSecret.decode(secret.encode());
+    expect(decoded.oauthClientId, 'cid-123');
+    expect(decoded.refreshToken, '1//xyz');
+    expect(decoded.isAccessTokenValid, isTrue);
+
+    final legacy = DriveSecret.decode('my-old-webdav-password');
+    expect(legacy.password, 'my-old-webdav-password');
+  });
+
   test('WebDavService parses OpenList/AList PROPFIND XML with Chinese paths', () {
     const xml = '''<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:">
@@ -159,11 +196,11 @@ void main() {
       }
     });
 
-    final fakeWebDav = _FakeWebDavService();
+    final fakeClient = _FakeDriveClient();
     final cacheManager = CacheManager(overrideRootDir: tempRoot);
     final storage = StorageService();
     final executor = PdfTaskExecutor(
-      webDav: fakeWebDav,
+      driveClient: fakeClient,
       pdfEngine: _FakePdfEngine(),
       cacheManager: cacheManager,
       storage: storage,
@@ -171,18 +208,20 @@ void main() {
 
     const account = DriveAccount(
       id: 'acc1',
-      name: '测试网盘',
-      baseUrl: 'http://localhost:5244/dav',
-      username: 'admin',
+      name: 'Google Drive',
+      baseUrl: 'https://www.googleapis.com/drive/v3',
+      username: 'user@gmail.com',
+      provider: DriveProviderPreset.googleDrive,
     );
 
     final result = await executor.compressFiles(
       account: account,
-      password: 'secret',
+      secret: const DriveSecret(accessToken: 'ya29.test'),
       files: const [
         RemoteFile(
           name: 'scan.pdf',
           path: '/docs/scan.pdf',
+          remoteId: 'file_123',
           isDirectory: false,
           sizeBytes: 2048,
         ),
@@ -195,11 +234,11 @@ void main() {
 
     expect(result.inputBytes, 2048);
     expect(result.outputBytes, 512);
-    expect(fakeWebDav.uploaded.containsKey('/docs/out/scan_min.pdf'), isTrue);
+    expect(fakeClient.uploaded.containsKey('/docs/out/scan_min.pdf'), isTrue);
     expect(await cacheManager.getTotalCacheBytes(), 0);
   });
 
-  testWidgets('CloudPdfPilotApp renders navigation shell', (tester) async {
+  testWidgets('CloudPdfPilotApp renders Google Drive quick entry', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final tempRoot = Directory.systemTemp.createTempSync('cloud_pdf_ui_');
     addTearDown(() {
@@ -217,7 +256,7 @@ void main() {
 
     await tester.pumpWidget(CloudPdfPilotApp(appState: state));
     expect(find.text('云端网盘'), findsOneWidget);
-    expect(find.text('接入网盘'), findsOneWidget);
+    expect(find.text('直连 Google Drive'), findsOneWidget);
   });
 }
 
