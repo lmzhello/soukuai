@@ -68,6 +68,121 @@ class _FakeDriveClient implements CloudDriveClient {
 }
 
 class _FakePdfEngine implements PdfEngineApi {
+  Future<PdfOutputFileResult> _writeStub(String outputPath) async {
+    await File(outputPath).writeAsBytes(List.filled(512, 66));
+    return PdfOutputFileResult(
+      outputPath: outputPath,
+      pageCount: 3,
+      sizeBytes: 512,
+    );
+  }
+
+  @override
+  Future<PdfAnalysisResult> analyzePdf(String inputPath) async {
+    return const PdfAnalysisResult(
+      pageCount: 3,
+      sizeBytes: 2048,
+      isEncrypted: false,
+      imageCount: 2,
+      estimatedImageBytes: 1500,
+      hasSelectableText: true,
+      author: 'tester',
+      creator: 'test',
+      producer: 'test',
+      recommendation: 'ok',
+    );
+  }
+
+  @override
+  Future<PdfTextResult> extractText(String inputPath) async {
+    return const PdfTextResult(text: 'Hello PDF', pageCount: 3, charCount: 9);
+  }
+
+  @override
+  Future<List<String>> renderThumbnails({
+    required String inputPath,
+    required String outputDir,
+    int maxWidth = 300,
+  }) async => [];
+
+  @override
+  Future<PdfOutputFileResult> organizePages({
+    required String inputPath,
+    required String outputPath,
+    required List<PdfPageSpec> pageSpecs,
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> imagesToPdf({
+    required List<String> imagePaths,
+    required String outputPath,
+    String pageSizeMode = 'a4',
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<List<String>> pdfToImages({
+    required String inputPath,
+    required String outputDir,
+    required String baseName,
+    double dpi = 150,
+    bool stitchLongImage = false,
+  }) async => [];
+
+  @override
+  Future<PdfOutputFileResult> addWatermark({
+    required String inputPath,
+    required String outputPath,
+    required String text,
+    double opacity = 0.25,
+    double angleDegrees = -35,
+    double fontSize = 28,
+    bool tiled = true,
+    String colorHex = '#64748B',
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> addPageNumbers({
+    required String inputPath,
+    required String outputPath,
+    String position = 'bottom_center',
+    int startNumber = 1,
+    String formatTemplate = '{n} / {total}',
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> stampSignature({
+    required String inputPath,
+    required String outputPath,
+    required String signaturePngPath,
+    required int pageIndex,
+    required double xRatio,
+    required double yRatio,
+    required double widthRatio,
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> encryptPdf({
+    required String inputPath,
+    required String outputPath,
+    required String userPassword,
+    String ownerPassword = '',
+    bool allowPrint = true,
+    bool allowCopy = false,
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> decryptPdf({
+    required String inputPath,
+    required String outputPath,
+    required String password,
+  }) => _writeStub(outputPath);
+
+  @override
+  Future<PdfOutputFileResult> stripMetadata({
+    required String inputPath,
+    required String outputPath,
+  }) => _writeStub(outputPath);
+
   @override
   Future<PdfCompressResult> compressPdf({
     required String inputPath,
@@ -238,7 +353,7 @@ void main() {
     expect(await cacheManager.getTotalCacheBytes(), 0);
   });
 
-  testWidgets('CloudPdfPilotApp renders Quick PDF workspace by default', (
+  testWidgets('CloudPdfPilotApp renders v2.0 Quick PDF toolbox by default', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -258,7 +373,8 @@ void main() {
 
     await tester.pumpWidget(CloudPdfPilotApp(appState: state));
     expect(find.text('快捷 PDF 处理'), findsOneWidget);
-    expect(find.text('从 Google Drive / 系统文件选择 PDF'), findsOneWidget);
+    expect(find.text('选 PDF'), findsOneWidget);
+    expect(find.text('图片转 PDF'), findsOneWidget);
   });
 }
 

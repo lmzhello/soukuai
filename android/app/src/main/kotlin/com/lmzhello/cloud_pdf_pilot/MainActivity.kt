@@ -20,7 +20,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL_NAME = "com.lmzhello.cloud_pdf_pilot/system_files"
         private const val REQ_PICK_PDFS = 4101
-        private const val REQ_SAVE_PDF = 4102
+        private const val REQ_SAVE_FILE = 4102
+        private const val REQ_PICK_IMAGES = 4103
     }
 
     private var methodChannel: MethodChannel? = null
@@ -68,11 +69,27 @@ class MainActivity : FlutterActivity() {
                     startActivityForResult(picker, REQ_PICK_PDFS)
                 }
 
+                "pickSystemImages" -> {
+                    if (pendingPickResult != null) {
+                        result.error("BUSY", "已有正在进行的文件选择请求", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingPickResult = result
+                    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivityForResult(picker, REQ_PICK_IMAGES)
+                }
+
                 "saveFileToSystem" -> {
                     val sourcePath = call.argument<String>("sourcePath")
                     val suggestedName = call.argument<String>("suggestedName") ?: "output.pdf"
+                    val mimeType = call.argument<String>("mimeType") ?: guessMimeType(suggestedName)
                     if (sourcePath.isNullOrBlank() || !File(sourcePath).exists()) {
-                        result.error("NO_FILE", "待保存的临时 PDF 文件不存在", null)
+                        result.error("NO_FILE", "待保存的临时文件不存在", null)
                         return@setMethodCallHandler
                     }
                     if (pendingSaveResult != null) {
@@ -83,17 +100,17 @@ class MainActivity : FlutterActivity() {
                     pendingSaveSourcePath = sourcePath
                     val saver = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/pdf"
+                        type = mimeType
                         putExtra(Intent.EXTRA_TITLE, suggestedName)
                     }
-                    startActivityForResult(saver, REQ_SAVE_PDF)
+                    startActivityForResult(saver, REQ_SAVE_FILE)
                 }
 
                 "shareFiles" -> {
                     val paths = call.argument<List<String>>("paths") ?: emptyList()
                     val existing = paths.map { File(it) }.filter { it.exists() }
                     if (existing.isEmpty()) {
-                        result.error("NO_FILE", "没有可分享的 PDF 文件", null)
+                        result.error("NO_FILE", "没有可分享的文件", null)
                         return@setMethodCallHandler
                     }
                     val authority = "${applicationContext.packageName}.fileprovider"
@@ -102,15 +119,25 @@ class MainActivity : FlutterActivity() {
                             FileProvider.getUriForFile(this, authority, file)
                         }
                     )
+                    val allPdf = existing.all { it.name.lowercase().endsWith(".pdf") }
+                    val allImages = existing.all {
+                        val n = it.name.lowercase()
+                        n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp")
+                    }
+                    val shareMime = when {
+                        allPdf -> "application/pdf"
+                        allImages -> "image/*"
+                        else -> "*/*"
+                    }
                     val shareIntent = if (uris.size == 1) {
                         Intent(Intent.ACTION_SEND).apply {
-                            type = "application/pdf"
+                            type = shareMime
                             putExtra(Intent.EXTRA_STREAM, uris.first())
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                     } else {
                         Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                            type = "application/pdf"
+                            type = shareMime
                             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
@@ -128,7 +155,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            REQ_PICK_PDFS -> {
+            REQ_PICK_PDFS, REQ_PICK_IMAGES -> {
                 val callback = pendingPickResult ?: return
                 pendingPickResult = null
                 if (resultCode != Activity.RESULT_OK || data == null) {
@@ -144,11 +171,14 @@ class MainActivity : FlutterActivity() {
                 } else {
                     data.data?.let { uris.add(it) }
                 }
-                val copied = copyUrisToTempCache(uris)
+                val copied = copyUrisToTempCache(
+                    uris = uris,
+                    enforcePdfExtension = (requestCode == REQ_PICK_PDFS)
+                )
                 callback.success(copied)
             }
 
-            REQ_SAVE_PDF -> {
+            REQ_SAVE_FILE -> {
                 val callback = pendingSaveResult ?: return
                 val sourcePath = pendingSaveSourcePath
                 pendingSaveResult = null
@@ -196,7 +226,7 @@ class MainActivity : FlutterActivity() {
         }
 
         if (uris.isEmpty()) return
-        val copied = copyUrisToTempCache(uris)
+        val copied = copyUrisToTempCache(uris, enforcePdfExtension = true)
         if (copied.isEmpty()) return
 
         if (notifyFlutter && methodChannel != null) {
@@ -206,18 +236,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun copyUrisToTempCache(uris: List<Uri>): List<Map<String, Any>> {
+    private fun copyUrisToTempCache(
+        uris: List<Uri>,
+        enforcePdfExtension: Boolean
+    ): List<Map<String, Any>> {
         val batchDir = File(cacheDir, "cloud_pdf_jobs/incoming_${UUID.randomUUID()}")
         batchDir.mkdirs()
 
         val result = mutableListOf<Map<String, Any>>()
         uris.forEachIndexed { idx, uri ->
             try {
-                val displayName = sanitizeFileName(queryDisplayName(uri) ?: "document_${idx + 1}.pdf")
-                val finalName = if (displayName.lowercase().endsWith(".pdf")) {
-                    displayName
-                } else {
+                val defaultName = if (enforcePdfExtension) "document_${idx + 1}.pdf" else "image_${idx + 1}.jpg"
+                val displayName = sanitizeFileName(queryDisplayName(uri) ?: defaultName)
+                val finalName = if (enforcePdfExtension && !displayName.lowercase().endsWith(".pdf")) {
                     "$displayName.pdf"
+                } else {
+                    displayName
                 }
                 val destFile = File(batchDir, "${idx}_$finalName")
                 contentResolver.openInputStream(uri)?.use { input ->
@@ -235,10 +269,19 @@ class MainActivity : FlutterActivity() {
                     )
                 )
             } catch (_: Throwable) {
-                // Skip unreadable URIs without crashing the whole batch.
             }
         }
         return result
+    }
+
+    private fun guessMimeType(fileName: String): String {
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".txt") -> "text/plain"
+            else -> "application/pdf"
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {

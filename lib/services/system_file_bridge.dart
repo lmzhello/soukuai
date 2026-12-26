@@ -81,13 +81,27 @@ class SystemFileBridge {
         .toList();
   }
 
+  Future<List<IncomingPdfFile>> pickSystemImages() async {
+    final rawList = await _channel.invokeListMethod<dynamic>(
+      'pickSystemImages',
+    );
+    if (rawList == null) return [];
+    return rawList
+        .whereType<Map<dynamic, dynamic>>()
+        .map(IncomingPdfFile.fromMap)
+        .where((f) => f.localPath.isNotEmpty)
+        .toList();
+  }
+
   Future<bool> saveFileToSystem({
     required String sourcePath,
     required String suggestedName,
+    String? mimeType,
   }) async {
     final ok = await _channel.invokeMethod<bool>('saveFileToSystem', {
       'sourcePath': sourcePath,
       'suggestedName': suggestedName,
+      'mimeType': ?mimeType,
     });
     return ok ?? false;
   }
