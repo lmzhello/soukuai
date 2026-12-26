@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -261,16 +262,16 @@ class MainActivity : FlutterActivity() {
     }
 
     @Suppress("DEPRECATION")
-    private inline fun <reified T> getParcelableExtraCompat(intent: Intent, key: String): T? {
+    private inline fun <reified T : Parcelable> getParcelableExtraCompat(intent: Intent, key: String): T? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(key, T::class.java)
         } else {
-            intent.getParcelableExtra(key) as? T
+            intent.getParcelableExtra(key)
         }
     }
 
     @Suppress("DEPRECATION")
-    private inline fun <reified T> getParcelableArrayListExtraCompat(
+    private inline fun <reified T : Parcelable> getParcelableArrayListExtraCompat(
         intent: Intent,
         key: String
     ): ArrayList<T>? {
